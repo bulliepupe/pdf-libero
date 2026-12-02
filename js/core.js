@@ -45,6 +45,7 @@ export function busy(msg) {
 export function modal(title, body, buttons = [{ label: 'OK', value: true, primary: true }]) {
   return new Promise(res => {
     const close = v => { wrap.remove(); res(v); };
+    if (typeof body === 'function') body = body(close); // il contenuto può chiudere la finestra con un valore
     const wrap = h('div', { class: 'modal-wrap', onclick: e => { if (e.target === wrap) close(null); } },
       h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         h('h3', { text: title }), body,

@@ -1,5 +1,6 @@
 // Editor PDF: testo, modifica del testo esistente, trova e sostituisci, whiteout, immagini, firma,
 // forme, evidenziatore, disegno a mano libera, link, note, timbri. Annulla/ripeti.
+import { listAssets, saveAsset, touchAsset, deleteAsset } from './store.js';
 import { h, toast, busy, modal, PDFLib, PDFDocument, StandardFonts, PDFName, PDFString, degrees, loadPdfJs, pdfjsLib, baseName, hexToRgb, safeText, fontFor, today } from './core.js';
 
 const CSS_FONT = { Helvetica: 'Arial, Helvetica, sans-serif', Times: '"Times New Roman", Times, serif', Courier: '"Courier New", Courier, monospace' };
@@ -13,7 +14,6 @@ const TOOLS = [
   ['link', 'Link', 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1'], ['note', 'Nota', 'M4 4h16v12h-6l-4 4v-4H4z'], ['stamp', 'Timbro', 'M8 3h8v7l3 3v3H5v-3l3-3zM4 20h16'],
 ];
 const svgIcon = d => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '20'); s.setAttribute('height', '20'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = `<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`; return s; };
-const sigStore = []; // firme create in questa sessione (solo in memoria)
 
 async function editor(work, [f], api, startTool) {
   const pdf = await loadPdfJs(f.bytes);
@@ -44,7 +44,7 @@ async function editor(work, [f], api, startTool) {
       h('button', { class: 'btn small', onclick: () => fitWidth(), text: 'Adatta' }), pageInfo),
     h('button', { class: 'btn primary', onclick: () => apply(), text: 'Applica le modifiche' }));
   const scroller = h('div', { class: 'ed-pages' });
-  const fileImg = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => { const fl = fileImg.files[0]; if (!fl) return; busy('Carico l’immagine…'); try { const key = await addImage(fl); busy(); pending = { type: 'image', key }; hint('Clicca sulla pagina dove vuoi mettere l’immagine.'); } catch (e) { busy(); toast('Immagine non leggibile: ' + e.message, 'err'); } fileImg.value = ''; } });
+  const fileImg = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => { const fl = fileImg.files[0]; if (!fl) return; busy('Carico l’immagine…'); try { const key = await addImage(fl, true); busy(); pending = { type: 'image', key }; hint('Clicca sulla pagina dove vuoi mettere l’immagine.'); } catch (e) { busy(); toast('Immagine non leggibile: ' + e.message, 'err'); } fileImg.value = ''; } });
   const hintEl = h('div', { class: 'ed-hint', role: 'status' });
   work.append(h('div', { class: 'editor' }, h('div', { class: 'ed-sticky' }, top, toolbar, props), hintEl, scroller, fileImg));
   const hint = t => { hintEl.textContent = t || ''; hintEl.hidden = !t; };
@@ -149,7 +149,7 @@ async function editor(work, [f], api, startTool) {
     for (const [k, b] of Object.entries(toolBtns)) { b.classList.toggle('on', k === t); b.setAttribute('aria-pressed', String(k === t)); }
     scroller.dataset.tool = t;
     hint({ text: 'Clicca sulla pagina dove vuoi scrivere.', edittext: 'Clicca su un testo del PDF per modificarlo.', whiteout: 'Trascina per coprire una zona con un rettangolo bianco.', highlight: 'Trascina sopra il testo da evidenziare.', pen: 'Disegna tenendo premuto. Scegli Seleziona per smettere.', rect: 'Trascina per disegnare.', ellipse: 'Trascina per disegnare.', line: 'Trascina dal punto di partenza a quello di arrivo.', arrow: 'Trascina dalla coda alla punta.', link: 'Trascina un riquadro sulla zona da rendere cliccabile.', note: 'Clicca dove vuoi la nota.', stamp: 'Clicca dove vuoi il timbro.' }[t] || '');
-    if (t === 'image') fileImg.click();
+    if (t === 'image') imageDialog();
     if (t === 'sign') signDialog();
     if (t === 'edittext') { pages.forEach(P => P.ov.classList.add('textmode')); ensureText(); } else pages.forEach(P => P.ov.classList.remove('textmode'));
     if (t !== 'select') select(null);
@@ -330,29 +330,65 @@ async function editor(work, [f], api, startTool) {
   }
 
   /* ---------- immagini, firme, timbri, link, note ---------- */
-  async function addImage(file, trimWhite = false) {
+  // Prepara un'immagine scelta dal disco; se remember è vero la salva nell'archivio del dispositivo
+  async function addImage(file, remember = false) {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    return addCanvas(c, file.type === 'image/jpeg' && !trimWhite);
+    return addCanvas(c, file.type === 'image/jpeg', remember ? 'image' : null);
   }
-  async function addCanvas(c, jpg) {
+  async function addCanvas(c, jpg, remember) {
     const blob = await new Promise(r => c.toBlob(r, jpg ? 'image/jpeg' : 'image/png', .9));
+    if (remember) saveAsset(remember, blob, c.width, c.height, !jpg);
+    return addBlob(blob, !jpg, c.width, c.height);
+  }
+  async function addBlob(blob, png, w, hh) {
     const key = uid();
-    images[key] = { url: URL.createObjectURL(blob), bytes: new Uint8Array(await blob.arrayBuffer()), png: !jpg, w: c.width, h: c.height };
+    images[key] = { url: URL.createObjectURL(blob), bytes: new Uint8Array(await blob.arrayBuffer()), png, w, h: hh };
     return key;
+  }
+  // Archivio delle immagini o firme già usate su questo dispositivo
+  async function library(kind) {
+    const items = await listAssets(kind);
+    if (!items.length) return 'new';
+    const urls = [];
+    const isSign = kind === 'sign';
+    const res = await modal(isSign ? 'Le tue firme' : 'Le tue immagini', close => {
+      const grid = h('div', { class: 'lib-grid' });
+      const draw = list => grid.replaceChildren(...list.map(a => {
+        const u = URL.createObjectURL(a.blob); urls.push(u);
+        return h('div', { class: 'lib-item' },
+          h('button', { class: 'lib-use', title: 'Usa', onclick: () => close(a) }, h('img', { src: u, alt: isSign ? 'Firma salvata' : 'Immagine salvata' })),
+          h('button', { class: 'lib-del', 'aria-label': 'Elimina', title: 'Elimina da questo dispositivo', onclick: async () => { await deleteAsset(a.id); items.splice(items.indexOf(a), 1); if (!items.length) close('new'); else draw(items); }, text: '✕' }));
+      }));
+      draw(items);
+      return h('div', {}, h('p', { class: 'muted', text: isSign ? 'Scegli una firma già usata oppure creane una nuova.' : 'Scegli un’immagine già usata oppure caricane una nuova.' }), grid,
+        h('p', { class: 'muted small-note', text: 'Sono salvate solo in questo browser, su questo dispositivo. Su un PC condiviso eliminale con ✕ quando hai finito.' }));
+    }, [{ label: 'Annulla', value: null }, { label: isSign ? 'Nuova firma' : 'Carica nuova immagine', value: 'new', primary: true }]);
+    setTimeout(() => urls.forEach(u => URL.revokeObjectURL(u)), 1000);
+    return res;
+  }
+  async function useSaved(a, w) {
+    touchAsset(a.id);
+    const key = await addBlob(a.blob, a.png, a.w, a.h);
+    pending = { type: 'image', key, w };
+    hint(a.kind === 'sign' ? 'Clicca sulla pagina dove vuoi mettere la firma.' : 'Clicca sulla pagina dove vuoi mettere l’immagine.');
+  }
+  async function imageDialog() {
+    setToolQuiet('select');
+    const pick = await library('image');
+    if (pick === 'new') fileImg.click();
+    else if (pick) useSaved(pick);
   }
   async function signDialog() {
     setToolQuiet('select');
-    const use = async c => { const key = await addCanvas(c, false); sigStore.push(c); pending = { type: 'image', key, w: 160 }; hint('Clicca sulla pagina dove vuoi mettere la firma.'); };
-    if (sigStore.length) {
-      const pick = await modal('Firma', h('div', { class: 'sig-list' }, h('p', { class: 'muted', text: 'Scegli una firma già creata o fanne una nuova.' }),
-        ...sigStore.map((c, i) => h('button', { class: 'sig-pick', onclick: e => { e.target.closest('.modal-wrap').querySelector('[data-v]')?.setAttribute('data-v', i); const k = addCanvas(c, false); k.then(key => { pending = { type: 'image', key, w: 160 }; hint('Clicca sulla pagina dove vuoi mettere la firma.'); }); e.target.closest('.modal-wrap').remove(); } }, h('img', { src: c.toDataURL(), alt: 'Firma ' + (i + 1) })))),
-        [{ label: 'Annulla', value: null }, { label: 'Nuova firma', value: 'new', primary: true }]);
-      if (pick !== 'new') return;
-    }
-    const c = await createSignature(); if (c) use(c);
+    const pick = await library('sign');
+    if (pick && pick !== 'new') return useSaved(pick, 160);
+    if (pick !== 'new') return;
+    const c = await createSignature(); if (!c) return;
+    const key = await addCanvas(c, false, 'sign');
+    pending = { type: 'image', key, w: 160 }; hint('Clicca sulla pagina dove vuoi mettere la firma.');
   }
   async function stampDialog() {
     const txt = h('select', { class: 'inp', 'aria-label': 'Testo del timbro' }, ['APPROVATO', 'RICEVUTO', 'PAGATO', 'VISTO', 'BOZZA', 'COPIA', 'ANNULLATO', 'RISERVATO', 'Altro…'].map(t => h('option', { value: t, text: t })));

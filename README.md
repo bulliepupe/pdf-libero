@@ -25,6 +25,12 @@ Per provarlo sul PC: dalla cartella del progetto avvia `python -m http.server 80
 e apri http://localhost:8000 (aprendo `index.html` con doppio clic non funziona, perché
 i browser bloccano i moduli JavaScript caricati da file locali).
 
+## Firme e immagini salvate
+
+Le firme create e le immagini caricate nell'editor vengono ricordate nel browser del dispositivo
+(IndexedDB), così si possono riusare senza ricaricarle. Restano solo su quel dispositivo, non vanno
+su nessun server e si eliminano con la ✕ nella finestra di scelta. Se ne tengono al massimo 40 per tipo.
+
 ## Limiti noti
 
 - "Modifica il testo esistente" e "Trova e sostituisci" coprono il testo originale con un
